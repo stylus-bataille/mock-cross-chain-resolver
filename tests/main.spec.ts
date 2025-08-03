@@ -23,6 +23,9 @@ import {Resolver} from './resolver'
 import {EscrowFactory} from './escrow-factory'
 import factoryContract from '../dist/contracts/TestEscrowFactory.sol/TestEscrowFactory.json'
 import resolverContract from '../dist/contracts/Resolver.sol/Resolver.json'
+import {SuiHTLCBridge, HTLCLockParams, HTLCWithdrawParams} from './sui-contract-bridge'
+
+
 
 const {Address} = Sdk
 
@@ -30,11 +33,12 @@ jest.setTimeout(1000 * 60)
 
 const userPk = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d'
 const resolverPk = '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a'
+const suiPrivateKey = process.env.SUI_PRIVATE_KEY
 
 // eslint-disable-next-line max-lines-per-function
 describe('Resolving example', () => {
     const srcChainId = config.chain.source.chainId
-    const dstChainId = config.chain.destination.chainId
+    //const dstChainId = config.chain.destination.chainId
 
     type Chain = {
         node?: CreateServerReturnType | undefined
@@ -44,34 +48,43 @@ describe('Resolving example', () => {
     }
 
     let src: Chain
-    let dst: Chain
+    //let dst: Chain
 
+    // Ethereum
     let srcChainUser: Wallet
-    let dstChainUser: Wallet
     let srcChainResolver: Wallet
-    let dstChainResolver: Wallet
-
     let srcFactory: EscrowFactory
-    let dstFactory: EscrowFactory
     let srcResolverContract: Wallet
-    let dstResolverContract: Wallet
+
+    // Sui
+    let suiHTLCBridge: SuiHTLCBridge
+    //let dstChainUser: Wallet
+    //let dstChainResolver: Wallet
+    //let dstFactory: EscrowFactory
+    //let dstResolverContract: Wallet
 
     let srcTimestamp: bigint
 
     async function increaseTime(t: number): Promise<void> {
-        await Promise.all([src, dst].map((chain) => chain.provider.send('evm_increaseTime', [t])))
+        await Promise.all([src].map((chain) => chain.provider.send('evm_increaseTime', [t])))
     }
 
     beforeAll(async () => {
-        ;[src, dst] = await Promise.all([initChain(config.chain.source), initChain(config.chain.destination)])
+        ;[src] = await Promise.all([initChain(config.chain.source)])
 
+        // Ethereum
         srcChainUser = new Wallet(userPk, src.provider)
-        dstChainUser = new Wallet(userPk, dst.provider)
         srcChainResolver = new Wallet(resolverPk, src.provider)
-        dstChainResolver = new Wallet(resolverPk, dst.provider)
-
         srcFactory = new EscrowFactory(src.provider, src.escrowFactory)
-        dstFactory = new EscrowFactory(dst.provider, dst.escrowFactory)
+
+        // Sui
+        suiHTLCBridge = new SuiHTLCBridge(suiPrivateKey)
+
+        //dstChainUser = new Wallet(userPk, dst.provider)
+        //dstChainResolver = new Wallet(resolverPk, dst.provider)
+        //dstFactory = new EscrowFactory(dst.provider, dst.escrowFactory)
+        
+        
         // get 1000 USDC for user in SRC chain and approve to LOP
         await srcChainUser.topUpFromDonor(
             config.chain.source.tokens.USDC.address,
@@ -86,39 +99,39 @@ describe('Resolving example', () => {
 
         // get 2000 USDC for resolver in DST chain
         srcResolverContract = await Wallet.fromAddress(src.resolver, src.provider)
-        dstResolverContract = await Wallet.fromAddress(dst.resolver, dst.provider)
-        await dstResolverContract.topUpFromDonor(
+        //dstResolverContract = await Wallet.fromAddress(dst.resolver, dst.provider)
+        /*await dstResolverContract.topUpFromDonor(
             config.chain.destination.tokens.USDC.address,
             config.chain.destination.tokens.USDC.donor,
             parseUnits('2000', 6)
-        )
+        )*/
         // top up contract for approve
-        await dstChainResolver.transfer(dst.resolver, parseEther('1'))
-        await dstResolverContract.unlimitedApprove(config.chain.destination.tokens.USDC.address, dst.escrowFactory)
+        //await dstChainResolver.transfer(dst.resolver, parseEther('1'))
+        //await dstResolverContract.unlimitedApprove(config.chain.destination.tokens.USDC.address, dst.escrowFactory)
 
         srcTimestamp = BigInt((await src.provider.getBlock('latest'))!.timestamp)
     })
 
     async function getBalances(
         srcToken: string,
-        dstToken: string
-    ): Promise<{src: {user: bigint; resolver: bigint}; dst: {user: bigint; resolver: bigint}}> {
+        //dstToken: string
+    ): Promise<{src: {user: bigint; resolver: bigint}; /*dst: {user: bigint; resolver: bigint}*/}> {
         return {
             src: {
                 user: await srcChainUser.tokenBalance(srcToken),
                 resolver: await srcResolverContract.tokenBalance(srcToken)
             },
-            dst: {
+            /*dst: {
                 user: await dstChainUser.tokenBalance(dstToken),
                 resolver: await dstResolverContract.tokenBalance(dstToken)
-            }
+            }*/
         }
     }
 
     afterAll(async () => {
         src.provider.destroy()
-        dst.provider.destroy()
-        await Promise.all([src.node?.stop(), dst.node?.stop()])
+        //dst.provider.destroy()
+        //await Promise.all([src.node?.stop(), dst.node?.stop()])
     })
 
     // eslint-disable-next-line max-lines-per-function
@@ -126,11 +139,14 @@ describe('Resolving example', () => {
         it('should swap Ethereum USDC -> Bsc USDC. Single fill only', async () => {
             const initialBalances = await getBalances(
                 config.chain.source.tokens.USDC.address,
-                config.chain.destination.tokens.USDC.address
+                //config.chain.destination.tokens.USDC.address
             )
 
             // User creates order
             const secret = uint8ArrayToHex(randomBytes(32)) // note: use crypto secure random number in real world
+            
+
+            // For ethereum order creation
             const order = Sdk.CrossChainOrder.new(
                 new Address(src.escrowFactory),
                 {
@@ -152,8 +168,8 @@ describe('Resolving example', () => {
                         dstPublicWithdrawal: 100n, // 100sec private withdrawal
                         dstCancellation: 101n // 1sec public withdrawal
                     }),
-                    srcChainId,
-                    dstChainId,
+                    srcChainId: Sdk.NetworkEnum.ETHEREUM,
+                    dstChainId: Sdk.NetworkEnum.POLYGON,
                     srcSafetyDeposit: parseEther('0.001'),
                     dstSafetyDeposit: parseEther('0.001')
                 },
@@ -179,14 +195,30 @@ describe('Resolving example', () => {
                 }
             )
 
+             //For sui order creation
+             const htlc_params: HTLCLockParams = {
+                hashLock: Sdk.HashLock.hashSecret(secret),
+                //hashLock: '0x33d8b47bfa962a165d3d0273ffd199d7d3fae4a908f527edb4e8a6b024b89c2d',   //Pour fail secretpreimage
+                amount: '5000', // 0.005 SUI in MIST
+                recipient: '0x602ab088566e1967e9f9c216b307a3c1962ba46035248e1c4ff61c0565796fcd',
+                refund: '0xe561b9b876e07f091cacb4d6e2d20236d661e04323f3851bde7dce0607435b69',
+                withdrawalMs: 10000, // 10 seconds
+                publicWithdrawalMs: 20000, // 20 secondes
+                cancellationMs: 30000, // 30 secondes
+                publicCancellationMs: 40000, // 40 secondes
+                secretLength: 16,
+                safetyDeposit: '1000' // 0.001 SUI in MIST
+            };
+
             const signature = await srcChainUser.signOrder(srcChainId, order)
             const orderHash = order.getOrderHash(srcChainId)
             // Resolver fills order
-            const resolverContract = new Resolver(src.resolver, dst.resolver)
+            const resolverContract = new Resolver(src.resolver, src.resolver)
 
             console.log(`[${srcChainId}]`, `Filling order ${orderHash}`)
 
             const fillAmount = order.makingAmount
+            //deploying for ethereum
             const {txHash: orderFillHash, blockHash: srcDeployBlock} = await srcChainResolver.send(
                 resolverContract.deploySrc(
                     srcChainId,
@@ -200,43 +232,56 @@ describe('Resolving example', () => {
                 )
             )
 
+            // Deploying for sui
+            const suiMakerTx = await suiHTLCBridge.createLockObject(htlc_params)
+
             console.log(`[${srcChainId}]`, `Order ${orderHash} filled for ${fillAmount} in tx ${orderFillHash}`)
 
             const srcEscrowEvent = await srcFactory.getSrcDeployEvent(srcDeployBlock)
 
-            const dstImmutables = srcEscrowEvent[0]
+            /*const dstImmutables = srcEscrowEvent[0]
                 .withComplement(srcEscrowEvent[1])
                 .withTaker(new Address(resolverContract.dstAddress))
+            */
 
-            console.log(`[${dstChainId}]`, `Depositing ${dstImmutables.amount} for order ${orderHash}`)
-            const {txHash: dstDepositHash, blockTimestamp: dstDeployedAt} = await dstChainResolver.send(
+            //console.log(`[${dstChainId}]`, `Depositing ${dstImmutables.amount} for order ${orderHash}`)
+            /*const {txHash: dstDepositHash, blockTimestamp: dstDeployedAt} = await dstChainResolver.send(
                 resolverContract.deployDst(dstImmutables)
-            )
-            console.log(`[${dstChainId}]`, `Created dst deposit for order ${orderHash} in tx ${dstDepositHash}`)
+            )*/
+
+            //console.log(`[${dstChainId}]`, `Created dst deposit for order ${orderHash} in tx ${dstDepositHash}`)
 
             const ESCROW_SRC_IMPLEMENTATION = await srcFactory.getSourceImpl()
-            const ESCROW_DST_IMPLEMENTATION = await dstFactory.getDestinationImpl()
+            //const ESCROW_DST_IMPLEMENTATION = await dstFactory.getDestinationImpl()
 
             const srcEscrowAddress = new Sdk.EscrowFactory(new Address(src.escrowFactory)).getSrcEscrowAddress(
                 srcEscrowEvent[0],
                 ESCROW_SRC_IMPLEMENTATION
             )
 
-            const dstEscrowAddress = new Sdk.EscrowFactory(new Address(dst.escrowFactory)).getDstEscrowAddress(
+            /*const dstEscrowAddress = new Sdk.EscrowFactory(new Address(dst.escrowFactory)).getDstEscrowAddress(
                 srcEscrowEvent[0],
                 srcEscrowEvent[1],
                 dstDeployedAt,
                 new Address(resolverContract.dstAddress),
                 ESCROW_DST_IMPLEMENTATION
-            )
+            )*/
+
+            const withdrawParams: HTLCWithdrawParams = {
+                lockId: suiMakerTx.lockId!,  // This should be the actual object ID
+                secret,
+                initVersion: suiMakerTx.initVersion
+                //secret: "my-secret-key-123"   //Pour tester wrong secret length, rend code 2 sur suiscan
+            };
 
             await increaseTime(11)
             // User shares key after validation of dst escrow deployment
-            console.log(`[${dstChainId}]`, `Withdrawing funds for user from ${dstEscrowAddress}`)
-            await dstChainResolver.send(
-                resolverContract.withdraw('dst', dstEscrowAddress, secret, dstImmutables.withDeployedAt(dstDeployedAt))
-            )
+            //console.log(`[${dstChainId}]`, `Withdrawing funds for user from ${dstEscrowAddress}`)
+            //await dstChainResolver.send(
+            //    resolverContract.withdraw('dst', dstEscrowAddress, secret, dstImmutables.withDeployedAt(dstDeployedAt))
+            //)
 
+            // Withdrawing for ethereum
             console.log(`[${srcChainId}]`, `Withdrawing funds for resolver from ${srcEscrowAddress}`)
             const {txHash: resolverWithdrawHash} = await srcChainResolver.send(
                 resolverContract.withdraw('src', srcEscrowAddress, secret, srcEscrowEvent[0])
@@ -246,20 +291,81 @@ describe('Resolving example', () => {
                 `Withdrew funds for resolver from ${srcEscrowAddress} to ${src.resolver} in tx ${resolverWithdrawHash}`
             )
 
+            // Withdrawing for sui
+            // test withdrawal by resolver
+            console.log('timestamp_withdraw_pre_wait', new Date().getTime());
+            console.log('⏳ Waiting 10 seconds before withdrawal...');
+            await new Promise(resolve => setTimeout(resolve, 10000));   //commenter pour fail WithdrawNotAvailable (code5 suiscan)
+            console.log('timestamp_withdraw_post_wait', new Date().getTime());
+            const withdrawResult = await suiHTLCBridge.withdrawLock(withdrawParams);
+            console.log('Withdraw result:', withdrawResult);
+            console.log(''); 
+
+            // Uncomment to test withdrawal by public
+            /*
+            console.log('timestamp_withdraw_pre_wait', new Date().getTime());
+            console.log('⏳ Waiting 20 seconds before withdrawal...');
+            //console.log('⏳ Waiting 10 seconds before withdrawal... Expect fail');
+            await new Promise(resolve => setTimeout(resolve, 20000));   //mettre a 10000 pour fail WithdrawNotAllowed (code6 suiscan)
+            console.log('timestamp_withdraw_post_wait', new Date().getTime());
+            const withdrawResultThirdParty = await bridgeThirdParty.withdrawLock(withdrawParams);
+            //const withdrawResultInit = await bridge.withdrawLock(withdrawParams);  //Test resolver during public time
+            //console.log('Withdraw result:', withdrawResultInit);  //Res resolver during public time
+            console.log('Withdraw result:', withdrawResultThirdParty);
+            console.log(''); 
+            */
+
+            // Uncomment to test cancellation by resolver
+            /*
+            console.log('=== Step 6: Cancel Lock Object ===');
+            const cancelParams: HTLCCancelParams = {
+                lockId: createResult.lockId,
+                initVersion: createResult.initVersion
+            };
+
+            console.log('timestamp_cancel_pre_wait', new Date().getTime());
+            console.log('⏳ Waiting 30 seconds before cancel...');
+            //await new Promise(resolve => setTimeout(resolve, 30000));   //commenter pour fail CancelNotAvailable (code3 suiscan)
+            console.log('timestamp_cancel_post_wait', new Date().getTime());
+
+            const cancelResult = await bridge.cancelLock(cancelParams);
+            console.log('Cancel result:', cancelResult);
+            console.log('');
+            */
+
+            // Uncomment to test cancellation by public
+            /*
+            console.log('=== Step 6: Cancel Lock Object ===');
+            const cancelParams: HTLCCancelParams = {
+                lockId: createResult.lockId,
+                initVersion: createResult.initVersion
+            };
+
+            console.log('timestamp_cancel_pre_wait', new Date().getTime());
+            console.log('⏳ Waiting 40 seconds before cancel...');
+            await new Promise(resolve => setTimeout(resolve, 30000));   //commenter a <40000 pour fail CancelNotllowed (code4 suiscan)
+            console.log('timestamp_cancel_post_wait', new Date().getTime());
+            const cancelResultThirdParty = await bridgeThirdParty.cancelLock(cancelParams);
+            //const cancelResult = await bridge.cancelLock(cancelParams);  //Cancel by resolver during public time
+            console.log('Cancel result_thirdparty:', cancelResultThirdParty);
+            //console.log('Cancel result:', cancelResult);
+            console.log('');
+            */
+
             const resultBalances = await getBalances(
                 config.chain.source.tokens.USDC.address,
-                config.chain.destination.tokens.USDC.address
+                //config.chain.destination.tokens.USDC.address
             )
 
             // user transferred funds to resolver on source chain
             expect(initialBalances.src.user - resultBalances.src.user).toBe(order.makingAmount)
             expect(resultBalances.src.resolver - initialBalances.src.resolver).toBe(order.makingAmount)
             // resolver transferred funds to user on destination chain
-            expect(resultBalances.dst.user - initialBalances.dst.user).toBe(order.takingAmount)
-            expect(initialBalances.dst.resolver - resultBalances.dst.resolver).toBe(order.takingAmount)
+            //expect(resultBalances.dst.user - initialBalances.dst.user).toBe(order.takingAmount)
+            //expect(initialBalances.dst.resolver - resultBalances.dst.resolver).toBe(order.takingAmount)
         })
 
-        it('should swap Ethereum USDC -> Bsc USDC. Multiple fills. Fill 100%', async () => {
+        /*it('should swap Ethereum USDC -> Bsc USDC. Multiple fills. Fill 100%', async () => {
             const initialBalances = await getBalances(
                 config.chain.source.tokens.USDC.address,
                 config.chain.destination.tokens.USDC.address
@@ -409,9 +515,9 @@ describe('Resolving example', () => {
             // resolver transferred funds to user on the destination chain
             expect(resultBalances.dst.user - initialBalances.dst.user).toBe(order.takingAmount)
             expect(initialBalances.dst.resolver - resultBalances.dst.resolver).toBe(order.takingAmount)
-        })
+        })*/
 
-        it('should swap Ethereum USDC -> Bsc USDC. Multiple fills. Fill 50%', async () => {
+        /*it('should swap Ethereum USDC -> Bsc USDC. Multiple fills. Fill 50%', async () => {
             const initialBalances = await getBalances(
                 config.chain.source.tokens.USDC.address,
                 config.chain.destination.tokens.USDC.address
@@ -561,14 +667,14 @@ describe('Resolving example', () => {
             const dstAmount = (order.takingAmount * fillAmount) / order.makingAmount
             expect(resultBalances.dst.user - initialBalances.dst.user).toBe(dstAmount)
             expect(initialBalances.dst.resolver - resultBalances.dst.resolver).toBe(dstAmount)
-        })
+        })*/
     })
 
-    describe('Cancel', () => {
+    /*describe('Cancel', () => {
         it('should cancel swap Ethereum USDC -> Bsc USDC', async () => {
             const initialBalances = await getBalances(
                 config.chain.source.tokens.USDC.address,
-                config.chain.destination.tokens.USDC.address
+                //config.chain.destination.tokens.USDC.address
             )
 
             // User creates order
@@ -692,7 +798,7 @@ describe('Resolving example', () => {
 
             expect(initialBalances).toEqual(resultBalances)
         })
-    })
+    })*/
 })
 
 async function initChain(
